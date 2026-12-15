@@ -579,8 +579,16 @@ function Analyzer.Analyze(peerCurve)
     if traced == false then return {}, {} end -- the quest data loops back to a quest already on this path
     tracedChains[qid] = false
 
-    local nextQuests = { guideChainNext[qid] or SS.GetQuestNextInChain(qid) }
-    for _, followUp in ipairs(followUps[qid] or {}) do table.insert(nextQuests, followUp) end
+    local nextQuests = {}
+    local fwd = guideChainNext[qid] or SS.GetQuestNextInChain(qid)
+    if type(fwd) == "number" and fwd > 0 then
+      table.insert(nextQuests, fwd)
+    end
+    for _, followUp in ipairs(followUps[qid] or {}) do
+      if type(followUp) == "number" and followUp > 0 and followUp ~= fwd then
+        table.insert(nextQuests, followUp)
+      end
+    end
     table.sort(nextQuests) -- so equally long branches are always tried in the same order
 
     local longestBranch = {}

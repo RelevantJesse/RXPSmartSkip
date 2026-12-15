@@ -31,7 +31,7 @@ local statusDot, mainText, restedBadge, countBadge, quickSkipBtn, expandBtn
 local drawerHeader, drawerCurve, outleveledCard, outleveledTitle, outleveledSub, outleveledExpressBtn, outleveledNextBtn
 local currentCard, currentTitle, currentReason, currentSkipBtn, listBoxFrame, drawerContent, drawerEmpty
 local drawerRows = {}
-local btnAuto, btnThreshold, btnDetour, btnDock, btnReset
+local btnAuto, btnThreshold, btnDetour, btnDungeons, btnDock, btnReset
 
 local function ApplyBox(frame, bg, border)
   if frame and frame.SetBackdrop then
@@ -181,13 +181,13 @@ local function AcquireDrawerRow(idx)
 
   row.title = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   row.title:SetPoint("TOPLEFT", 8, -4)
-  row.title:SetWidth(244)
+  row.title:SetWidth(284)
   row.title:SetWordWrap(false)
   row.title:SetJustifyH("LEFT")
 
   row.sub = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   row.sub:SetPoint("BOTTOMLEFT", 8, 4)
-  row.sub:SetWidth(244)
+  row.sub:SetWidth(284)
   row.sub:SetWordWrap(false)
   row.sub:SetJustifyH("LEFT")
 
@@ -397,7 +397,17 @@ local function RenderDrawer(snap)
   -- Update footer toggle labels
   btnAuto.label:SetText(db.autoSkip and "|cff4ade80Auto: ON|r" or "Auto: Off")
   btnThreshold.label:SetText(string.format("Ahead:+%.2f", tonumber(db.aheadThreshold) or 0.75))
-  btnDetour.label:SetText(string.format("Detour:%dyd", tonumber(db.minDetourYards) or 240))
+  btnDetour.label:SetText(string.format("Detour:%d", tonumber(db.minDetourYards) or 240))
+  if btnDungeons then
+    local dMode = db.protectDungeonChains or (SS.DUNGEON_CHAINS and SS.DUNGEON_CHAINS.AUTO) or "auto"
+    if dMode == "on" then
+      btnDungeons.label:SetText("|cff4ade80Dng: ON|r")
+    elseif dMode == "off" then
+      btnDungeons.label:SetText("|cff94a3b8Dng: Off|r")
+    else
+      btnDungeons.label:SetText("|cff7dd3fcDng:Auto|r")
+    end
+  end
   btnDock.label:SetText(db.docked and "Docked" or "Free")
 
   local y = -4
@@ -641,7 +651,7 @@ function UI.Create()
 
   -- Expandable Advisor Drawer
   drawerFrame = CreateFrame("Frame", "RXPSmartSkipDrawer", UIParent, "BackdropTemplate")
-  drawerFrame:SetSize(392, 354)
+  drawerFrame:SetSize(432, 354)
   drawerFrame:SetFrameStrata("DIALOG")
   drawerFrame:SetClampedToScreen(true)
   drawerFrame:EnableMouse(true)
@@ -671,13 +681,13 @@ function UI.Create()
 
   outleveledTitle = outleveledCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   outleveledTitle:SetPoint("TOPLEFT", 8, -5)
-  outleveledTitle:SetWidth(230)
+  outleveledTitle:SetWidth(270)
   outleveledTitle:SetWordWrap(false)
   outleveledTitle:SetJustifyH("LEFT")
 
   outleveledSub = outleveledCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   outleveledSub:SetPoint("BOTTOMLEFT", 8, 5)
-  outleveledSub:SetWidth(230)
+  outleveledSub:SetWidth(270)
   outleveledSub:SetWordWrap(false)
   outleveledSub:SetJustifyH("LEFT")
 
@@ -697,13 +707,13 @@ function UI.Create()
 
   currentTitle = currentCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   currentTitle:SetPoint("TOPLEFT", 8, -5)
-  currentTitle:SetWidth(276)
+  currentTitle:SetWidth(316)
   currentTitle:SetWordWrap(false)
   currentTitle:SetJustifyH("LEFT")
 
   currentReason = currentCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   currentReason:SetPoint("BOTTOMLEFT", 8, 5)
-  currentReason:SetWidth(276)
+  currentReason:SetWidth(316)
   currentReason:SetWordWrap(false)
   currentReason:SetJustifyH("LEFT")
 
@@ -720,7 +730,7 @@ function UI.Create()
   scroll:SetPoint("BOTTOMRIGHT", -24, 4)
 
   drawerContent = CreateFrame("Frame", nil, scroll)
-  drawerContent:SetWidth(342)
+  drawerContent:SetWidth(382)
   drawerContent:SetHeight(1)
   scroll:SetScrollChild(drawerContent)
 
@@ -775,8 +785,8 @@ function UI.Create()
     entry:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
 
-  -- Footer Controls
-  btnAuto = CreateMiniBtn(drawerFrame, 70, 20, "Auto: Off")
+  -- Footer Controls (66+4+80+4+78+4+72+4+54+4+46 = 416px inside 432px drawer)
+  btnAuto = CreateMiniBtn(drawerFrame, 66, 20, "Auto: Off")
   btnAuto:SetPoint("BOTTOMLEFT", 8, 6)
   btnAuto:SetScript("OnClick", function()
     SS.db.autoSkip = not SS.db.autoSkip
@@ -797,7 +807,7 @@ function UI.Create()
   end)
 
   local THRESHOLDS = { 0.50, 0.75, 1.00, 1.50 }
-  btnThreshold = CreateMiniBtn(drawerFrame, 84, 20, "Ahead:+0.75")
+  btnThreshold = CreateMiniBtn(drawerFrame, 80, 20, "Ahead:+0.75")
   btnThreshold:SetPoint("LEFT", btnAuto, "RIGHT", 4, 0)
   btnThreshold:SetScript("OnClick", function()
     local cur = tonumber(SS.db.aheadThreshold) or 0.75
@@ -813,7 +823,7 @@ function UI.Create()
   end)
 
   local DETOURS = { 160, 240, 320, 400 }
-  btnDetour = CreateMiniBtn(drawerFrame, 84, 20, "Detour:240yd")
+  btnDetour = CreateMiniBtn(drawerFrame, 78, 20, "Detour:240")
   btnDetour:SetPoint("LEFT", btnThreshold, "RIGHT", 4, 0)
   btnDetour:SetScript("OnClick", function()
     local cur = tonumber(SS.db.minDetourYards) or 240
@@ -828,14 +838,35 @@ function UI.Create()
     SS.Engine.Refresh(false)
   end)
 
-  btnDock = CreateMiniBtn(drawerFrame, 60, 20, "Docked")
-  btnDock:SetPoint("LEFT", btnDetour, "RIGHT", 4, 0)
+  btnDungeons = CreateMiniBtn(drawerFrame, 72, 20, "Dng:Auto")
+  btnDungeons:SetPoint("LEFT", btnDetour, "RIGHT", 4, 0)
+  btnDungeons:SetScript("OnClick", function()
+    SS.CycleDungeonChainProtection()
+    SS.Engine.Refresh(SS.db.autoSkip)
+  end)
+  btnDungeons:SetScript("OnEnter", function(self)
+    ApplyBox(self, self._hover, self._border)
+    local mode = (SS.db and SS.db.protectDungeonChains) or "auto"
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Dungeon Chain Protection: " .. string.upper(mode), 0.38, 0.78, 0.98)
+    GameTooltip:AddLine("Auto: Protects quests leading into dungeons when on a dungeon guide (off in Express Mode and non-dungeon guides).", 0.9, 0.9, 0.9, true)
+    GameTooltip:AddLine("On: Always protects dungeon chains.  Off: Never protects them.", 0.72, 0.78, 0.88, true)
+    GameTooltip:AddLine("Click to cycle (Auto -> On -> Off).", 0.55, 0.75, 0.95)
+    GameTooltip:Show()
+  end)
+  btnDungeons:SetScript("OnLeave", function(self)
+    ApplyBox(self, self._bg, self._border)
+    GameTooltip:Hide()
+  end)
+
+  btnDock = CreateMiniBtn(drawerFrame, 54, 20, "Docked")
+  btnDock:SetPoint("LEFT", btnDungeons, "RIGHT", 4, 0)
   btnDock:SetScript("OnClick", function()
     SS.db.docked = not SS.db.docked
     UI.Update(SS.Engine.GetLastSnapshot())
   end)
 
-  btnReset = CreateMiniBtn(drawerFrame, 52, 20, "Reset")
+  btnReset = CreateMiniBtn(drawerFrame, 46, 20, "Reset")
   btnReset:SetPoint("LEFT", btnDock, "RIGHT", 4, 0)
   btnReset:SetScript("OnClick", function()
     SS.Engine.ResetCharacterSkips()

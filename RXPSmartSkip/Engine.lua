@@ -610,6 +610,8 @@ SlashCmdList["RXPSMARTSKIP"] = function(msg)
         lastSnap.guideGroup or "?", lastSnap.guideName or "?", lastSnap.curStep or 0, lastSnap.totalSteps or 0,
         lastSnap.aheadNow or 0, lastSnap.restedPct or 0, lastSnap.effectiveAhead or 0, #(lastSnap.candidates or {})))
     end
+  elseif cmd == "help" or cmd == "?" then
+    SS.Print("Commands: /rxpskip [auto | express | dungeons | next | cards | dock | cat | status | reset | on | off]")
   else
     db.drawerOpen = not db.drawerOpen
     Engine.Refresh(false)

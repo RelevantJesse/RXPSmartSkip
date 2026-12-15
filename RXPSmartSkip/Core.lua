@@ -5,7 +5,7 @@ NS.SS = SS
 _G.RXPSmartSkip = SS
 
 SS.ADDON_NAME = ADDON_NAME
-SS.VERSION = "1.0.6"
+SS.VERSION = "1.0.7"
 SS.PREFIX = "RXPSS1"
 
 -- Whether to keep quests that lead to a dungeon quest.
@@ -269,10 +269,19 @@ function SS.GetQuestieDB()
   if questieDBCache then return questieDBCache end
   if questieChecked then return nil end
   -- Standalone QuestieDB addon (contract 6); Quest.Get(qid, field) matches QueryQuestSingle
-  local lib = GetLibQuestieDB(6, ADDON_NAME)
-  if lib then
-    questieDBCache = { QueryQuestSingle = lib.Quest.Get }
-    return questieDBCache
+  if type(_G.GetLibQuestieDB) == "function" then
+    local ok, lib = pcall(_G.GetLibQuestieDB, 6, ADDON_NAME)
+    if ok and type(lib) == "table" and type(lib.Quest) == "table" and type(lib.Quest.Get) == "function" then
+      questieDBCache = { QueryQuestSingle = lib.Quest.Get }
+      return questieDBCache
+    end
+  end
+  if type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+    local ok, qdb = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieDB")
+    if ok and type(qdb) == "table" and type(qdb.QueryQuestSingle) == "function" then
+      questieDBCache = qdb
+      return qdb
+    end
   end
   questieChecked = true
   return nil
@@ -374,13 +383,25 @@ end
 -- QuestieDB's dungeon list also covers raids and battlegrounds.
 local function FindQuestsLeadingToDungeons()
   local leadsToDungeon = {}
-  local lib = GetLibQuestieDB(6, ADDON_NAME)
-  if not lib then return leadsToDungeon end
+  if type(_G.GetLibQuestieDB) ~= "function" then return leadsToDungeon end
+  local okLib, lib = pcall(_G.GetLibQuestieDB, 6, ADDON_NAME)
+  if not okLib or type(lib) ~= "table" then return leadsToDungeon end
+  if type(lib.Quest) ~= "table" or type(lib.Quest.GetAllIds) ~= "function" or type(lib.Quest.Get) ~= "function" then
+    return leadsToDungeon
+  end
+  if type(lib.Support) ~= "table" or type(lib.Support.Get) ~= "function" then
+    return leadsToDungeon
+  end
+  local okZ, zdb = pcall(lib.Support.Get, "ZoneDB")
+  local dungeons = okZ and type(zdb) == "table" and type(zdb.private) == "table" and zdb.private.dungeons
+  if type(dungeons) ~= "table" then return leadsToDungeon end
 
   local dungeonZones = {}
-  for zoneId, dungeon in pairs(lib.Support.Get("ZoneDB").private.dungeons) do
+  for zoneId, dungeon in pairs(dungeons) do
     dungeonZones[zoneId] = true
-    for _, alternativeZoneId in ipairs(dungeon[2] or {}) do dungeonZones[alternativeZoneId] = true end
+    if type(dungeon) == "table" then
+      for _, alternativeZoneId in ipairs(dungeon[2] or {}) do dungeonZones[alternativeZoneId] = true end
+    end
   end
 
   local function MarkWithPrerequisites(qid)
@@ -389,15 +410,27 @@ local function FindQuestsLeadingToDungeons()
     for prerequisite in pairs(SS.GetQuestPreQuests(qid) or {}) do MarkWithPrerequisites(prerequisite) end
   end
 
+  local npcGet = type(lib.Npc) == "table" and type(lib.Npc.Get) == "function" and lib.Npc.Get or nil
+  local objGet = type(lib.Object) == "table" and type(lib.Object.Get) == "function" and lib.Object.Get or nil
+
   -- QuestieDB files some dungeon quests under the zone outside, so also check where their targets live
   local function IsDungeonQuest(qid)
     if dungeonZones[lib.Quest.Get(qid, "zoneOrSort")] then return true end
-    local objectives = lib.Quest.Get(qid, "objectives") or {}
-    for _, creature in ipairs(objectives[1] or {}) do
-      if dungeonZones[lib.Npc.Get(creature[1], "zoneID")] then return true end
+    local objectives = lib.Quest.Get(qid, "objectives")
+    if type(objectives) ~= "table" then return false end
+    if npcGet and type(objectives[1]) == "table" then
+      for _, creature in ipairs(objectives[1]) do
+        if type(creature) == "table" and creature[1] and dungeonZones[npcGet(creature[1], "zoneID")] then
+          return true
+        end
+      end
     end
-    for _, object in ipairs(objectives[2] or {}) do
-      if dungeonZones[lib.Object.Get(object[1], "zoneID")] then return true end
+    if objGet and type(objectives[2]) == "table" then
+      for _, object in ipairs(objectives[2]) do
+        if type(object) == "table" and object[1] and dungeonZones[objGet(object[1], "zoneID")] then
+          return true
+        end
+      end
     end
     return false
   end
@@ -419,5 +452,6 @@ local AUTO, ON, OFF = SS.DUNGEON_CHAINS.AUTO, SS.DUNGEON_CHAINS.ON, SS.DUNGEON_C
 local NEXT_DUNGEON_CHAINS_SETTING = { [AUTO] = ON, [ON] = OFF, [OFF] = AUTO }
 
 function SS.CycleDungeonChainProtection()
-  SS.db.protectDungeonChains = NEXT_DUNGEON_CHAINS_SETTING[SS.db.protectDungeonChains]
+  local db = SS.EnsureDB()
+  db.protectDungeonChains = NEXT_DUNGEON_CHAINS_SETTING[db.protectDungeonChains] or AUTO
 end
