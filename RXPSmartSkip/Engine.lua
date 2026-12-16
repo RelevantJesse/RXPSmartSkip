@@ -23,6 +23,9 @@ local lastObservedGuide = ""
 local lastObservedStep = 0
 local lastBroadcastAt = 0
 local loginAt = GetTime()
+local alertedTurnins = {}
+local alertedPeerTurnins = {}
+local lastPosCheck = { wx = nil, wy = nil, uiMapId = nil }
 
 local function SanitizeField(s)
   if type(s) ~= "string" then return "" end
@@ -63,11 +66,12 @@ function Engine.BroadcastState(force)
   if not force and (now - lastBroadcastAt) < 4.0 then return end
   if not lastSnap then return end
   lastBroadcastAt = now
-  local payload = string.format("STATE|%s|%s|%.3f|%s",
+  local payload = string.format("STATE|%s|%s|%.3f|%s|%.3f",
     SanitizeField(SS.GetSelfGUID()),
     SanitizeField(SS.GetSelfFullName()),
     tonumber(lastSnap.aheadProjected) or 0,
-    SanitizeField(lastSnap.guideName or ""))
+    SanitizeField(lastSnap.guideName or ""),
+    tonumber(lastSnap.currentLevelFrac) or 0)
   BroadcastParty(payload)
 end
 
@@ -150,13 +154,13 @@ local function AdvancePastSkippedSteps(snap)
 
   local cur = snap.curStep or 1
   local total = snap.totalSteps or 0
-  if total <= 1 or cur >= total then return false end
+  if total < 1 or cur > total then return false end
 
   local target = cur
   local jumped = 0
   local autoMarkedList = {}
 
-  while target < total and jumped < MAX_CONSECUTIVE_SKIP do
+  while target <= total and jumped < MAX_CONSECUTIVE_SKIP do
     local okSkip, newlyMarked = IsStepExclusivelySkipped(snap, target, true)
     if not okSkip then break end
     if newlyMarked then
@@ -186,6 +190,29 @@ local function AdvancePastSkippedSteps(snap)
 
   if target <= cur then
     return false
+  end
+
+  if target > total then
+    if snap.nextGuideObj then
+      local prevGuide = rxp.currentGuide
+      isAdvancing = true
+      pcall(rxp.SetStep, total + 1)
+      if rxp.currentGuide == prevGuide and type(rxp.LoadGuide) == "function" then
+        pcall(rxp.LoadGuide, rxp, snap.nextGuideObj)
+      end
+      isAdvancing = false
+      for _, cand in ipairs(autoMarkedList) do
+        SS.Print(string.format("Auto-skipped |cfffbbf24%s|r (%s).", cand.name or ("Quest #" .. cand.qid), cand.reasonText or "ahead of curve"))
+      end
+      if rxp.currentGuide ~= prevGuide then
+        SS.Print("All remaining steps skipped — loaded next guide: |cff38bdf8" .. tostring(snap.nextGuideName or "next guide") .. "|r.")
+        return true
+      end
+    end
+    if cur >= total then
+      return false
+    end
+    target = total
   end
 
   isAdvancing = true
@@ -279,10 +306,21 @@ function Engine.KeepQuest(qid)
   Engine.Refresh(false)
 end
 
+function Engine.DismissTurnin(qid)
+  qid = tonumber(qid)
+  if not qid or qid <= 0 then return end
+  local _, charDB = SS.EnsureDB()
+  charDB.dismissedTurnins[qid] = true
+  SS.Print("Dismissed off-guide turn-in reminder for |cffffffff" .. SS.GetQuestTitle(qid) .. "|r.")
+  Engine.Refresh(false)
+end
+
 function Engine.ResetCharacterSkips()
   local _, charDB = SS.EnsureDB()
   charDB.skippedQuests = {}
   charDB.keptQuests = {}
+  charDB.dismissedTurnins = {}
+  alertedTurnins = {}
   SS.Print("Cleared all skipped & kept quest overrides for this character.")
   Engine.Refresh(false)
 end
@@ -320,6 +358,62 @@ local function RestoreCompletedSkippedQuests()
   end
 end
 
+local function CheckNearbyTurninAlerts(snap)
+  local db, charDB = SS.EnsureDB()
+  if type(charDB.dismissedTurnins) == "table" then
+    for qid in pairs(charDB.dismissedTurnins) do
+      if not SS.IsOnQuest(qid) then
+        charDB.dismissedTurnins[qid] = nil
+      end
+    end
+  end
+
+  if not db.nearbyTurninAlerts or not snap then return end
+  local now = GetTime()
+  local radius = tonumber(db.nearbyTurninRadius) or 350
+  local nearbySet = {}
+
+  for _, t in ipairs(snap.nearbyTurnins or {}) do
+    nearbySet[t.qid] = t
+    local prev = alertedTurnins[t.qid]
+    if not prev or ((not prev.inRange) and (now - prev.at) >= 300) then
+      alertedTurnins[t.qid] = { at = now, inRange = true }
+      local distTxt = ""
+      if t.distYards then
+        distTxt = string.format(" (~%dyd%s)", t.distYards, t.dir and (" " .. t.dir) or "")
+      end
+      SS.Print(string.format("Turn-in nearby: |cff4ade80%s|r -> |cffffffff%s|r%s — not in current guide!",
+        tostring(t.name), tostring(t.npcName or "Turn-in NPC"), distTxt))
+      if db.partySync and IsInPartyNotRaid() then
+        BroadcastParty(string.format("TURNIN|%s|%s|%d|%s|%s|%d",
+          SanitizeField(SS.GetSelfGUID()),
+          SanitizeField(SS.GetSelfFullName()),
+          t.qid,
+          SanitizeField(t.name or ""),
+          SanitizeField(t.npcName or "Turn-in NPC"),
+          t.distYards or 0))
+      end
+    else
+      prev.inRange = true
+    end
+  end
+
+  local offSet = {}
+  for _, t in ipairs(snap.offGuideTurnins or {}) do
+    offSet[t.qid] = t
+  end
+  for qid, info in pairs(alertedTurnins) do
+    if not SS.IsOnQuest(qid) then
+      alertedTurnins[qid] = nil
+    elseif not nearbySet[qid] then
+      local t = offSet[qid]
+      if not t or not t.distYards or t.distYards > (radius + 150) then
+        info.inRange = false
+      end
+    end
+  end
+end
+
 function Engine.Refresh(tryAutoAdvance)
   local db = SS.EnsureDB()
   if not db.enabled then
@@ -340,9 +434,11 @@ function Engine.Refresh(tryAutoAdvance)
   if shouldAdvance and AdvancePastSkippedSteps(lastSnap) then
     -- Re-analyze after advancing step so UI immediately reflects the new step
     lastSnap = SS.Analyzer.Analyze(Engine.GetPeerCurve())
+    lastObservedGuide = lastSnap.guideName or ""
     lastObservedStep = lastSnap.curStep or 0
   end
 
+  CheckNearbyTurninAlerts(lastSnap)
   Engine.BroadcastState(false)
   if SS.UI and SS.UI.Update then
     SS.UI.Update(lastSnap)
@@ -466,17 +562,19 @@ local function HandleAddonMessage(prefix, msg, _, sender)
   local db = SS.EnsureDB()
   if not db.partySync then return end
 
-  local cmd, pGuid, a, b, c = strsplit("|", msg)
+  local cmd, pGuid, a, b, c, d, e = strsplit("|", msg)
   if pGuid and pGuid ~= "" and pGuid == SS.GetSelfGUID() then return end
 
   if cmd == "STATE" then
     local aheadNum = tonumber(b)
     if aheadNum then
+      local lvlNum = tonumber(d)
       peerCurve = {
         guid = pGuid,
         name = (a and a ~= "") and a or SS.GetShortName(sender),
         aheadProjected = aheadNum,
         guideName = c or "",
+        currentLevelFrac = (lvlNum and lvlNum > 0) and lvlNum or nil,
       }
       lastPeerAt = GetTime()
       Engine.ScheduleRefresh(0.25, false)
@@ -490,6 +588,21 @@ local function HandleAddonMessage(prefix, msg, _, sender)
     local qid = tonumber(a)
     if qid and qid > 0 then
       Engine.UnskipQuest(qid, true)
+    end
+  elseif cmd == "TURNIN" then
+    if not db.nearbyTurninAlerts then return end
+    local qid = tonumber(b)
+    if qid and qid > 0 then
+      local pName = (a and a ~= "") and a or SS.GetShortName(sender)
+      local key = tostring(pGuid or pName) .. ":" .. tostring(qid)
+      local now = GetTime()
+      if not alertedPeerTurnins[key] or (now - alertedPeerTurnins[key]) >= 300 then
+        alertedPeerTurnins[key] = now
+        local distNum = tonumber(e) or 0
+        local distStr = (distNum > 0) and string.format(" (~%dyd)", distNum) or ""
+        SS.Print(string.format("Partner |cff7dd3fc%s|r has nearby turn-in: |cff4ade80%s|r -> |cffffffff%s|r%s",
+          tostring(pName), tostring(c or ("Quest #" .. qid)), tostring(d or "Turn-in NPC"), distStr))
+      end
     end
   end
 end
@@ -528,6 +641,28 @@ ev:SetScript("OnEvent", function(_, event, ...)
         local st = (RXPCData and tonumber(RXPCData.currentStep)) or 0
         if g ~= lastObservedGuide or st ~= lastObservedStep then
           Engine.Refresh(true)
+        elseif SS.db.nearbyTurninAlerts and type(SS.GetCompletedLogQuests) == "function" and type(SS.GetPlayerPosition) == "function" then
+          local pos = SS.GetPlayerPosition()
+          local moved = false
+          if pos.uiMapId and pos.uiMapId ~= lastPosCheck.uiMapId then
+            moved = true
+          elseif pos.wx and pos.wy and lastPosCheck.wx and lastPosCheck.wy then
+            local dx = pos.wx - lastPosCheck.wx
+            local dy = pos.wy - lastPosCheck.wy
+            if (dx * dx + dy * dy) >= (25 * 25) then
+              moved = true
+            end
+          elseif pos.wx and not lastPosCheck.wx then
+            moved = true
+          end
+          if moved then
+            lastPosCheck.wx = pos.wx
+            lastPosCheck.wy = pos.wy
+            lastPosCheck.uiMapId = pos.uiMapId
+            if #SS.GetCompletedLogQuests() > 0 then
+              Engine.Refresh(false)
+            end
+          end
         end
       end)
     end
@@ -587,6 +722,19 @@ SlashCmdList["RXPSMARTSKIP"] = function(msg)
     SS.CycleDungeonChainProtection()
     SS.Print("Protect chains leading to dungeon quests = " .. db.protectDungeonChains)
     Engine.Refresh(db.autoSkip)
+  elseif cmd == "turnins" or cmd == "turnin" then
+    db.nearbyTurninAlerts = not db.nearbyTurninAlerts
+    SS.Print("Off-Guide Turn-In Alerts = " .. (db.nearbyTurninAlerts and string.format("|cff34d399ON|r (%dyd radius)", tonumber(db.nearbyTurninRadius) or 350) or "|cff94a3b8OFF|r"))
+    Engine.Refresh(false)
+  elseif cmd:match("^turnins?%s+%d+$") then
+    local r = tonumber(cmd:match("(%d+)$"))
+    if r then
+      r = math.max(50, math.min(1500, r))
+      db.nearbyTurninRadius = r
+      db.nearbyTurninAlerts = true
+      SS.Print(string.format("Off-Guide Turn-In Alerts = |cff34d399ON|r (%dyd radius)", r))
+      Engine.Refresh(false)
+    end
   elseif cmd == "next" or cmd == "nextguide" then
     Engine.LoadNextGuide()
   elseif cmd == "dock" then
@@ -611,7 +759,7 @@ SlashCmdList["RXPSMARTSKIP"] = function(msg)
         lastSnap.aheadNow or 0, lastSnap.restedPct or 0, lastSnap.effectiveAhead or 0, #(lastSnap.candidates or {})))
     end
   elseif cmd == "help" or cmd == "?" then
-    SS.Print("Commands: /rxpskip [auto | express | dungeons | next | cards | dock | cat | status | reset | on | off]")
+    SS.Print("Commands: /rxpskip [auto | express | dungeons | turnins [yards] | next | cards | dock | cat | status | reset | on | off]")
   else
     db.drawerOpen = not db.drawerOpen
     Engine.Refresh(false)

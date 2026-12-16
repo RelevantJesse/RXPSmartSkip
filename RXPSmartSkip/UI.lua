@@ -63,6 +63,18 @@ local function CreateMiniBtn(parent, width, height, text, accentBg, accentBorder
   return b
 end
 
+local function StyleMiniBtn(b, accentBg, accentBorder, accentText)
+  if not b then return end
+  b._bg = accentBg or { 0.13, 0.17, 0.24, 1 }
+  b._hover = { math.min(1, b._bg[1] + 0.07), math.min(1, b._bg[2] + 0.08), math.min(1, b._bg[3] + 0.09), 1 }
+  b._border = accentBorder or C.border
+  b._text = accentText or { 0.92, 0.95, 0.99, 1 }
+  ApplyBox(b, b._bg, b._border)
+  if b.label then
+    b.label:SetTextColor(b._text[1], b._text[2], b._text[3], 1)
+  end
+end
+
 local function IsDualBoxBarVisible()
   local dbb = _G.RXPDualBoxSyncBar
   return dbb and dbb.IsShown and dbb:IsShown() or false
@@ -392,7 +404,7 @@ local function RenderDrawer(snap)
 
   listBoxFrame:ClearAllPoints()
   listBoxFrame:SetPoint("TOPLEFT", 8, topY)
-  listBoxFrame:SetPoint("BOTTOMRIGHT", -8, 32)
+  listBoxFrame:SetPoint("BOTTOMRIGHT", -8, 54)
 
   -- Update footer toggle labels
   btnAuto.label:SetText(db.autoSkip and "|cff4ade80Auto: ON|r" or "Auto: Off")
@@ -413,6 +425,8 @@ local function RenderDrawer(snap)
   local y = -4
   local rowIdx = 0
 
+  local shownTurnins = (db.nearbyTurninAlerts ~= false and snap.offGuideTurnins) or {}
+
   -- 1. Active Skip Candidates (unskipped)
   local activeCands = {}
   for _, c in ipairs(snap.candidates or {}) do
@@ -428,7 +442,7 @@ local function RenderDrawer(snap)
   end
   table.sort(skippedList, function(a, b) return (a.info.at or 0) > (b.info.at or 0) end)
 
-  if #activeCands == 0 and #skippedList == 0 then
+  if #shownTurnins == 0 and #activeCands == 0 and #skippedList == 0 then
     for _, r in ipairs(drawerRows) do r:Hide() end
     if snap.isAhead then
       drawerEmpty:SetText("You're ahead of curve, and all upcoming quests are either chains, essentials, or zero-detour overlaps!")
@@ -441,6 +455,54 @@ local function RenderDrawer(snap)
     return
   end
   drawerEmpty:Hide()
+
+  for _, t in ipairs(shownTurnins) do
+    rowIdx = rowIdx + 1
+    local row = AcquireDrawerRow(rowIdx)
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 2, y)
+    row:SetPoint("TOPRIGHT", -2, y)
+    if t.isNearby then
+      ApplyBox(row, { 0.06, 0.18, 0.14, 0.94 }, { 0.22, 0.78, 0.56, 1 })
+    elseif t.isGoingGrey then
+      ApplyBox(row, { 0.14, 0.12, 0.07, 0.94 }, { 0.85, 0.65, 0.22, 1 })
+    else
+      ApplyBox(row, { 0.08, 0.13, 0.16, 0.92 }, { 0.26, 0.52, 0.58, 1 })
+    end
+
+    local lvlStr = t.questLevel and string.format(" |cff94a3b8(Lv %d)|r", t.questLevel) or ""
+    local greyTag = t.isGoingGrey and " |cfffbbf24• Going Grey|r" or ""
+    row.title:SetText(string.format("|cff34d399[Turn-In]|r |cffffffff%s|r%s%s", tostring(t.name or "Quest"), lvlStr, greyTag))
+
+    local whereStr = tostring(t.npcName or "Turn-in NPC")
+    if t.distYards then
+      local dirPart = t.dir and (" " .. t.dir) or ""
+      whereStr = string.format("%s • ~%dyd%s", whereStr, t.distYards, dirPart)
+    elseif t.zoneName then
+      whereStr = string.format("%s • %s", whereStr, tostring(t.zoneName))
+    end
+    row.sub:SetText(t.isNearby and ("|cff6ee7b7" .. whereStr .. "|r") or ("|cff7dd3fc" .. whereStr .. "|r"))
+
+    if t.uiMapId and t.x and t.y then
+      row.btn1:Show()
+      row.btn1.label:SetText("Pin")
+      StyleMiniBtn(row.btn1, { 0.08, 0.24, 0.19, 1 }, { 0.22, 0.78, 0.56, 1 }, { 0.65, 0.98, 0.84, 1 })
+      row.btn1:SetScript("OnClick", function()
+        SS.SetTurninWaypoint(t)
+      end)
+    else
+      row.btn1:Hide()
+    end
+
+    row.btn2:Show()
+    row.btn2.label:SetText("Hide")
+    row.btn2:SetScript("OnClick", function()
+      SS.Engine.DismissTurnin(t.qid)
+    end)
+
+    row:Show()
+    y = y - 37
+  end
 
   for _, cand in ipairs(activeCands) do
     rowIdx = rowIdx + 1
@@ -456,6 +518,7 @@ local function RenderDrawer(snap)
 
     row.btn1:Show()
     row.btn1.label:SetText("Skip")
+    StyleMiniBtn(row.btn1, { 0.24, 0.18, 0.07, 1 }, C.gold, { 1, 0.88, 0.45, 1 })
     row.btn1:SetScript("OnClick", function()
       if cand.chainIds and #cand.chainIds > 1 then
         SS.Engine.SkipQuestChain(cand.chainIds, cand.name, cand.reasonText)
@@ -558,7 +621,10 @@ function UI.Create()
       GameTooltip:AddDoubleLine("Rested XP:", string.format("%d%% (+%.2f Lv projected)", snap.restedPct or 0, (snap.aheadProjected or 0) - (snap.aheadNow or 0)), 0.75, 0.8, 0.9, 0.35, 0.8, 1)
       local peer = SS.Engine.GetPeerCurve()
       if peer then
-        GameTooltip:AddDoubleLine("Party Sync (" .. tostring(peer.name) .. "):", string.format("%+.2f Lv projected", peer.aheadProjected or 0), 0.75, 0.8, 0.9, 0.4, 1, 0.6)
+        local peerVal = peer.currentLevelFrac
+          and string.format("Lv %.2f (%+.2f Lv projected)", peer.currentLevelFrac, peer.aheadProjected or 0)
+          or string.format("%+.2f Lv projected", peer.aheadProjected or 0)
+        GameTooltip:AddDoubleLine("Party Sync (" .. tostring(peer.name) .. "):", peerVal, 0.75, 0.8, 0.9, 0.4, 1, 0.6)
       end
       if snap.isOutleveled and snap.nextGuideName then
         local bridge = snap.bridgeItems or {}
@@ -580,6 +646,24 @@ function UI.Create()
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Current Quest: " .. tostring(snap.currentStepInfo.name), 0.49, 0.83, 0.99)
         GameTooltip:AddLine("  " .. tostring(snap.currentStepInfo.reasonText), 0.9, 0.9, 0.9, true)
+      end
+      if snap.offGuideTurnins and #snap.offGuideTurnins > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Off-Guide Ready Turn-Ins:", 0.20, 0.85, 0.62)
+        for i = 1, math.min(4, #snap.offGuideTurnins) do
+          local t = snap.offGuideTurnins[i]
+          local rightTxt = t.npcName or "Turn-in"
+          if t.distYards then
+            rightTxt = string.format("%s (~%dyd%s)", rightTxt, t.distYards, t.dir and (" " .. t.dir) or "")
+          elseif t.zoneName then
+            rightTxt = string.format("%s (%s)", rightTxt, tostring(t.zoneName))
+          end
+          local r, g, b = t.isNearby and 0.40 or (t.isGoingGrey and 1.0 or 0.75), t.isNearby and 0.95 or (t.isGoingGrey and 0.78 or 0.88), t.isNearby and 0.72 or (t.isGoingGrey and 0.30 or 0.98)
+          GameTooltip:AddDoubleLine("  " .. tostring(t.name), rightTxt, 1, 1, 1, r, g, b)
+        end
+        if #snap.offGuideTurnins > 4 then
+          GameTooltip:AddLine(string.format("  ...and %d more (click bar to open drawer)", #snap.offGuideTurnins - 4), 0.62, 0.68, 0.77)
+        end
       end
       local totalOpt = 0
       local shown = 0
@@ -1306,10 +1390,11 @@ function UI.Update(snap)
     if not c.isSkipped then unskippedCount = unskippedCount + 1 end
   end
 
-  -- Check if standing on a missing/orphan step (highest priority!), safe to jump to next guide, or on a skippable step
+  -- Check if standing on a missing/orphan step (highest priority!), safe to jump to next guide, nearby off-guide turn-in, or on a skippable step
   local curOrphan = snap.currentStepOrphan
   local safeJumpNext = (not curOrphan) and snap.isOutleveled and snap.nextGuideName and (#(snap.bridgeItems or {}) == 0)
-  local curSkip = (not curOrphan and not safeJumpNext and snap.isAhead and snap.currentStepSkip) or nil
+  local topTurnin = (not curOrphan and not safeJumpNext and db.nearbyTurninAlerts and snap.nearbyTurnins and snap.nearbyTurnins[1]) or nil
+  local curSkip = (not curOrphan and not safeJumpNext and not topTurnin and snap.isAhead and snap.currentStepSkip) or nil
   if curOrphan then
     statusDot:SetColorTexture(0.95, 0.34, 0.38, 1)
     ApplyBox(barFrame, { 0.20, 0.06, 0.08, 0.96 }, { 0.95, 0.34, 0.38, 1 })
@@ -1320,6 +1405,7 @@ function UI.Update(snap)
     restedBadge:Hide()
     countBadge:Hide()
     quickSkipBtn.label:SetText("Skip ->")
+    StyleMiniBtn(quickSkipBtn, { 0.28, 0.20, 0.06, 1 }, C.gold, { 1, 0.9, 0.45, 1 })
     quickSkipBtn:SetScript("OnClick", function()
       SS.Engine.SkipQuestChain(curOrphan.chainIds or { curOrphan.primaryQid }, curOrphan.name, "not in quest log", true)
     end)
@@ -1334,8 +1420,28 @@ function UI.Update(snap)
     restedBadge:Hide()
     countBadge:Hide()
     quickSkipBtn.label:SetText("Next ->")
+    StyleMiniBtn(quickSkipBtn, { 0.18, 0.11, 0.28, 1 }, { 0.72, 0.48, 0.98, 1 }, { 0.88, 0.76, 1, 1 })
     quickSkipBtn:SetScript("OnClick", function()
       SS.Engine.LoadNextGuide()
+    end)
+    quickSkipBtn:Show()
+  elseif topTurnin then
+    statusDot:SetColorTexture(0.16, 0.85, 0.58, 1)
+    ApplyBox(barFrame, { 0.06, 0.16, 0.13, 0.96 }, { 0.22, 0.80, 0.56, 1 })
+    mainText:ClearAllPoints()
+    mainText:SetPoint("LEFT", statusDot, "RIGHT", 6, 0)
+    mainText:SetPoint("RIGHT", quickSkipBtn, "LEFT", -6, 0)
+    if topTurnin.distYards then
+      mainText:SetText(string.format("|cff34d399Turn-in (%dyd):|r %s", topTurnin.distYards, tostring(topTurnin.name)))
+    else
+      mainText:SetText("|cff34d399Turn-in:|r " .. tostring(topTurnin.name))
+    end
+    restedBadge:Hide()
+    countBadge:Hide()
+    quickSkipBtn.label:SetText("Pin ->")
+    StyleMiniBtn(quickSkipBtn, { 0.08, 0.24, 0.19, 1 }, { 0.22, 0.78, 0.56, 1 }, { 0.65, 0.98, 0.84, 1 })
+    quickSkipBtn:SetScript("OnClick", function()
+      SS.SetTurninWaypoint(topTurnin)
     end)
     quickSkipBtn:Show()
   elseif curSkip then
@@ -1348,6 +1454,7 @@ function UI.Update(snap)
     restedBadge:Hide()
     countBadge:Hide()
     quickSkipBtn.label:SetText("Skip ->")
+    StyleMiniBtn(quickSkipBtn, { 0.28, 0.20, 0.06, 1 }, C.gold, { 1, 0.9, 0.45, 1 })
     quickSkipBtn:SetScript("OnClick", function()
       if curSkip.chainIds and #curSkip.chainIds > 1 then
         SS.Engine.SkipQuestChain(curSkip.chainIds, curSkip.name, curSkip.reasonText)

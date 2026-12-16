@@ -5,7 +5,7 @@ NS.SS = SS
 _G.RXPSmartSkip = SS
 
 SS.ADDON_NAME = ADDON_NAME
-SS.VERSION = "1.0.7"
+SS.VERSION = "1.0.8"
 SS.PREFIX = "RXPSS1"
 
 -- Whether to keep quests that lead to a dungeon quest.
@@ -26,6 +26,8 @@ local DEFAULTS = {
   highlightCards = true,     -- Tint RXP step cards when a quest is a skip candidate
   showCategoryLine = true,   -- Show active RXP guide category right on the bar (great solo!)
   protectDungeonChains = SS.DUNGEON_CHAINS.AUTO,
+  nearbyTurninAlerts = true, -- Alert when walking near a completed quest turn-in not in the guide
+  nearbyTurninRadius = 350,  -- Proximity alert radius in yards
   docked = true,
   drawerOpen = false,
   partySync = true,          -- Sync skips & effective level with party/dualbox partner
@@ -115,6 +117,7 @@ function SS.EnsureDB()
   end
   if type(ch.skippedQuests) ~= "table" then ch.skippedQuests = {} end
   if type(ch.keptQuests) ~= "table" then ch.keptQuests = {} end
+  if type(ch.dismissedTurnins) ~= "table" then ch.dismissedTurnins = {} end
 
   SS.db = s
   SS.charDB = ch
@@ -377,6 +380,324 @@ function SS.GetQuestPreQuests(qid)
   end
   if next(out) == nil then return nil end
   return out
+end
+
+-- ============================================================================
+-- Off-Guide Ready Turn-In Helpers (QuestieDB + HereBeDragons-2.0)
+-- ============================================================================
+
+local fullQuestieDBCache = nil
+local fullQuestieChecked = false
+local fallbackAreaToUiMap = nil
+local turninLocCache = {}
+
+function SS.GetCompletedLogQuests()
+  local out = {}
+  local seen = {}
+  if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == "function" and type(C_QuestLog.GetInfo) == "function" then
+    local okN, n = pcall(C_QuestLog.GetNumQuestLogEntries)
+    if okN and type(n) == "number" and n > 0 then
+      for i = 1, n do
+        local okI, info = pcall(C_QuestLog.GetInfo, i)
+        if okI and type(info) == "table" and not info.isHeader then
+          local qid = tonumber(info.questID)
+          if qid and qid > 0 and not seen[qid] and not info.isFailed then
+            local ready = (info.isComplete == true or info.isComplete == 1)
+            if not ready and info.isComplete ~= -1 then
+              ready = SS.IsQuestReadyToTurnIn(qid)
+            end
+            if ready then
+              seen[qid] = true
+              table.insert(out, {
+                qid = qid,
+                title = info.title,
+                level = tonumber(info.level),
+              })
+            end
+          end
+        end
+      end
+      return out
+    end
+  end
+
+  if type(GetNumQuestLogEntries) == "function" and type(GetQuestLogTitle) == "function" then
+    local n = GetNumQuestLogEntries() or 0
+    for i = 1, n do
+      local title, level, _, isHeader, _, isComplete, _, questID = GetQuestLogTitle(i)
+      local qid = tonumber(questID)
+      if not isHeader and qid and qid > 0 and not seen[qid] then
+        if isComplete == 1 or isComplete == true then
+          seen[qid] = true
+          table.insert(out, {
+            qid = qid,
+            title = title,
+            level = tonumber(level),
+          })
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function DecodeQuestieZoneString(str, out)
+  if type(str) ~= "string" or str == "" then return end
+  local fn = loadstring(str)
+  if type(fn) ~= "function" then return end
+  local ok, tbl = pcall(fn)
+  if ok and type(tbl) == "table" then
+    for k, v in pairs(tbl) do
+      out[k] = v
+    end
+  end
+end
+
+function SS.GetQuestieFullDB()
+  if fullQuestieDBCache then return fullQuestieDBCache end
+  if fullQuestieChecked then return nil end
+
+  local questGet, npcGet, objGet
+  local libRef = nil
+  if type(_G.GetLibQuestieDB) == "function" then
+    local ok, lib = pcall(_G.GetLibQuestieDB, 6, ADDON_NAME)
+    if ok and type(lib) == "table" and type(lib.Quest) == "table" and type(lib.Quest.Get) == "function" then
+      libRef = lib
+      questGet = lib.Quest.Get
+      npcGet = type(lib.Npc) == "table" and type(lib.Npc.Get) == "function" and lib.Npc.Get or nil
+      objGet = type(lib.Object) == "table" and type(lib.Object.Get) == "function" and lib.Object.Get or nil
+    end
+  end
+
+  if not questGet and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+    local ok, qdb = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieDB")
+    if ok and type(qdb) == "table" and type(qdb.QueryQuestSingle) == "function" then
+      questGet = qdb.QueryQuestSingle
+      npcGet = qdb.QueryNPCSingle
+      objGet = qdb.QueryObjectSingle
+    end
+  end
+
+  if not questGet then
+    fullQuestieChecked = true
+    return nil
+  end
+
+  local zoneMod = nil
+  if type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+    local okZ, zm = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "ZoneDB")
+    if okZ and type(zm) == "table" and type(zm.GetUiMapIdByAreaId) == "function" then
+      zoneMod = zm
+    end
+  end
+
+  local function areaToUiMap(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if zoneMod then
+      local ok, m = pcall(zoneMod.GetUiMapIdByAreaId, zoneMod, areaId)
+      if ok and type(m) == "number" and m > 0 then return m end
+    end
+    if not fallbackAreaToUiMap then
+      fallbackAreaToUiMap = {}
+      if libRef and type(libRef.Support) == "table" and type(libRef.Support.Get) == "function" then
+        local okS, zdb = pcall(libRef.Support.Get, "ZoneDB")
+        local priv = okS and type(zdb) == "table" and zdb.private
+        if type(priv) == "table" then
+          DecodeQuestieZoneString(priv.areaIdToUiMapId, fallbackAreaToUiMap)
+          DecodeQuestieZoneString(priv.areaIdToUiMapIdOverride, fallbackAreaToUiMap)
+        end
+      end
+    end
+    local m = fallbackAreaToUiMap[areaId]
+    return (type(m) == "number" and m > 0) and m or nil
+  end
+
+  local function getZoneName(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then return nil end
+    if zoneMod and type(zoneMod.GetZoneName) == "function" then
+      local ok, nm = pcall(zoneMod.GetZoneName, areaId)
+      if ok and type(nm) == "string" and nm ~= "" then return nm end
+    end
+    if C_Map and type(C_Map.GetAreaInfo) == "function" then
+      local ok, nm = pcall(C_Map.GetAreaInfo, areaId)
+      if ok and type(nm) == "string" and nm ~= "" then return nm end
+    end
+    return nil
+  end
+
+  fullQuestieDBCache = {
+    questGet = questGet,
+    npcGet = npcGet,
+    objGet = objGet,
+    areaToUiMap = areaToUiMap,
+    getZoneName = getZoneName,
+  }
+  return fullQuestieDBCache
+end
+
+function SS.GetQuestTurninLocations(qid)
+  if not qid or qid <= 0 then return nil end
+  if turninLocCache[qid] ~= nil then
+    return turninLocCache[qid] or nil
+  end
+
+  local fdb = SS.GetQuestieFullDB()
+  if not fdb then return nil end
+
+  local okF, finishedBy = pcall(fdb.questGet, qid, "finishedBy")
+  if not okF or type(finishedBy) ~= "table" then
+    turninLocCache[qid] = false
+    return nil
+  end
+
+  local locs = {}
+  local function AddFinishers(idList, getter, isObject)
+    if type(idList) ~= "table" or type(getter) ~= "function" then return end
+    for _, eid in ipairs(idList) do
+      if type(eid) == "number" and eid > 0 then
+        local okN, eName = pcall(getter, eid, "name")
+        local finisherName = (okN and type(eName) == "string" and eName ~= "") and eName or (isObject and ("Object #" .. eid) or ("NPC #" .. eid))
+        local okS, spawns = pcall(getter, eid, "spawns")
+        if okS and type(spawns) == "table" then
+          for areaId, coords in pairs(spawns) do
+            local uiMapId = fdb.areaToUiMap(areaId)
+            local zoneName = fdb.getZoneName(areaId)
+            if uiMapId and type(coords) == "table" then
+              for _, pt in ipairs(coords) do
+                if type(pt) == "table" then
+                  local x, y = tonumber(pt[1]), tonumber(pt[2])
+                  if x and y and x > 0 and x <= 100 and y > 0 and y <= 100 then
+                    table.insert(locs, {
+                      name = finisherName,
+                      isObject = isObject,
+                      areaId = areaId,
+                      uiMapId = uiMapId,
+                      x = x,
+                      y = y,
+                      zoneName = zoneName,
+                    })
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  AddFinishers(finishedBy[1], fdb.npcGet, false)
+  AddFinishers(finishedBy[2], fdb.objGet, true)
+
+  if #locs == 0 then
+    -- Fallback: record finisher name even if no spawn coordinates exist
+    local fallbackName = nil
+    if type(finishedBy[1]) == "table" and finishedBy[1][1] and fdb.npcGet then
+      local okN, nm = pcall(fdb.npcGet, finishedBy[1][1], "name")
+      if okN and type(nm) == "string" and nm ~= "" then fallbackName = nm end
+    elseif type(finishedBy[2]) == "table" and finishedBy[2][1] and fdb.objGet then
+      local okN, nm = pcall(fdb.objGet, finishedBy[2][1], "name")
+      if okN and type(nm) == "string" and nm ~= "" then fallbackName = nm end
+    end
+    if fallbackName then
+      locs[1] = { name = fallbackName, isObject = false }
+    else
+      turninLocCache[qid] = false
+      return nil
+    end
+  end
+
+  turninLocCache[qid] = locs
+  return locs
+end
+
+function SS.GetPlayerPosition()
+  local hbd = nil
+  if _G.LibStub then
+    local okH, lib = pcall(_G.LibStub, "HereBeDragons-2.0", true)
+    if okH and type(lib) == "table" then hbd = lib end
+  end
+
+  local wx, wy, inst, px, py, uiMapId
+  if hbd then
+    if type(hbd.GetPlayerWorldPosition) == "function" then
+      wx, wy, inst = hbd:GetPlayerWorldPosition()
+    end
+    if type(hbd.GetPlayerZonePosition) == "function" then
+      px, py, uiMapId = hbd:GetPlayerZonePosition(true)
+    end
+  end
+
+  if (not uiMapId or not px or not py) and C_Map and type(C_Map.GetBestMapForUnit) == "function" then
+    local mapId = C_Map.GetBestMapForUnit("player")
+    if mapId and mapId > 0 then
+      uiMapId = uiMapId or mapId
+      if type(C_Map.GetPlayerMapPosition) == "function" then
+        local okP, mp = pcall(C_Map.GetPlayerMapPosition, mapId, "player")
+        if okP and mp and type(mp.GetXY) == "function" then
+          local mx, my = mp:GetXY()
+          if mx and my and mx > 0 and my > 0 then
+            px = px or mx
+            py = py or my
+          end
+        end
+      end
+    end
+  end
+
+  return {
+    hbd = hbd,
+    wx = wx,
+    wy = wy,
+    inst = inst,
+    uiMapId = uiMapId,
+    px = px,
+    py = py,
+  }
+end
+
+function SS.SetTurninWaypoint(turnin)
+  if type(turnin) ~= "table" or not turnin.uiMapId or not turnin.x or not turnin.y then
+    SS.Print("No map coordinates available for this turn-in.")
+    return false
+  end
+  local uiMapId = turnin.uiMapId
+  local nx = turnin.x / 100
+  local ny = turnin.y / 100
+  local setAny = false
+
+  if C_Map and type(C_Map.CanSetUserWaypointOnMap) == "function" and UiMapPoint and type(UiMapPoint.CreateFromCoordinates) == "function" then
+    if C_Map.CanSetUserWaypointOnMap(uiMapId) then
+      local pt = UiMapPoint.CreateFromCoordinates(uiMapId, nx, ny)
+      if pt then
+        C_Map.SetUserWaypoint(pt)
+        if C_SuperTrack and type(C_SuperTrack.SetSuperTrackedUserWaypoint) == "function" then
+          pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+        end
+        setAny = true
+      end
+    end
+  end
+
+  if _G.TomTom and type(_G.TomTom.AddWaypoint) == "function" then
+    pcall(_G.TomTom.AddWaypoint, _G.TomTom, uiMapId, nx, ny, {
+      title = string.format("%s (%s)", tostring(turnin.npcName or "Turn-in"), tostring(turnin.name or "Quest")),
+      persistent = false,
+      minimap = true,
+      world = true,
+    })
+    setAny = true
+  end
+
+  local zoneStr = turnin.zoneName or "map"
+  if setAny then
+    SS.Print(string.format("Waypoint set: |cffffffff%s|r in %s (%.1f, %.1f) for |cff4ade80%s|r.",
+      tostring(turnin.npcName or "Turn-in"), tostring(zoneStr), turnin.x, turnin.y, tostring(turnin.name or "Quest")))
+  else
+    SS.Print(string.format("Turn-in location: |cffffffff%s|r in %s (%.1f, %.1f) for |cff4ade80%s|r.",
+      tostring(turnin.npcName or "Turn-in"), tostring(zoneStr), turnin.x, turnin.y, tostring(turnin.name or "Quest")))
+  end
+  return setAny
 end
 
 -- Finds every dungeon quest, then walks back through its prerequisites.

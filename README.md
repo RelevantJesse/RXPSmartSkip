@@ -23,6 +23,8 @@ Requires [RestedXP Guides](https://www.curseforge.com/wow/addons/restedxp-guide)
   - **Express Mode** turns all *self-contained local quests* amber while keeping only next-guide bridge chains, flight paths, ready turn-ins, and essential steps navy — and offers a 1-click **`Next ->`** jump once 0 bridge items remain.
 - **Orphan / Missing-Quest Detection**
   - Flags `.complete` / `.turnin` steps (and blocked follow-up `.accept` steps via QuestieDB) for quests you don't have in your log, with a 1-click **`Skip ->`** button on the bar.
+- **Off-Guide Ready Turn-In Detector**
+  - Scans your quest log for completed quests without an upcoming turn-in in the current guide, locates turn-in NPCs/objects via QuestieDB + HereBeDragons, pings once when within `350yd` (including party partner alerts), shows an emerald HUD bar alert with 1-click **`Pin ->`**, and lists nearby/going-grey turn-ins at the top of the drawer with `Pin` and `Hide` buttons.
 - **Dualbox / Party Sync**
   - Syncs effective ahead-of-curve status (capped to the trailing party member) and skipped quest IDs across your party automatically, and stacks cleanly underneath `RXP_DualBox_Forever`'s sync bar.
 - **Advisor Mode by Default + Optional Auto-Skip**
@@ -34,6 +36,7 @@ Requires [RestedXP Guides](https://www.curseforge.com/wow/addons/restedxp-guide)
 - `/rxpskip auto` — Toggle Auto-Skip mode
 - `/rxpskip express` — Toggle Outleveled Express Mode
 - `/rxpskip dungeons` — Cycle dungeon chain protection: auto / on / off
+- `/rxpskip turnins [yards]` — Toggle off-guide ready turn-in alerts or set proximity radius (default `350` yards)
 - `/rxpskip next` — Load the next guide in your category
 - `/rxpskip cards` — Toggle RXP step card color tinting
 - `/rxpskip dock` — Toggle docking to the RestedXP guide window

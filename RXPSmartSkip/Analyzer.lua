@@ -249,6 +249,16 @@ local function DistanceYards(p1, p2)
   return nil
 end
 
+local COMPASS_DIRS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+local atan2fn = math.atan2 or math.atan
+local function CompassDir(east, north)
+  if not east or not north or (east == 0 and north == 0) then return nil end
+  local a = atan2fn(east, north)
+  if a < 0 then a = a + (2 * math.pi) end
+  local idx = (math.floor((a / (math.pi / 4)) + 0.5) % 8) + 1
+  return COMPASS_DIRS[idx]
+end
+
 local function CleanElementTitle(el)
   if not el then return nil end
   if type(el.title) == "string" and el.title ~= "" then
@@ -347,23 +357,39 @@ function Analyzer.Analyze(peerCurve)
   local aheadNow = expectedNow and (currentLevelFrac - expectedNow) or 0
   local aheadProjected = aheadNow + restedBonus
 
-  -- Party / DualBox safety: use the lower effective surplus so we never skip quests needed by trailing buddy
+  -- Party / DualBox safety: use the lower effective surplus and lower raw level so
+  -- both characters enter/exit Outleveled & Express Mode symmetrically and never outpace a trailing buddy
   local effectiveAhead = aheadProjected
+  local effectiveLevelFrac = currentLevelFrac
   local limitedByPeer = false
+  local hasPeerLevel = false
   if db.partySync and type(peerCurve) == "table" and type(peerCurve.aheadProjected) == "number" then
     if peerCurve.aheadProjected < effectiveAhead then
       effectiveAhead = peerCurve.aheadProjected
       limitedByPeer = true
+    end
+    if type(peerCurve.currentLevelFrac) == "number" and peerCurve.currentLevelFrac > 0 then
+      hasPeerLevel = true
+      if peerCurve.currentLevelFrac < effectiveLevelFrac then
+        effectiveLevelFrac = peerCurve.currentLevelFrac
+      end
     end
   end
 
   local outleveledThreshold = tonumber(db.outleveledThreshold) or 2.0
   local nextBridge = BuildNextGuideBridge(rxp, guide)
   local bridgeQids = (nextBridge and nextBridge.bridgeQids) or {}
+  local levelPastBracket = false
+  if bracketEnd ~= nil then
+    if hasPeerLevel then
+      levelPastBracket = effectiveLevelFrac >= (bracketEnd + 0.50)
+    elseif not limitedByPeer then
+      levelPastBracket = currentLevelFrac >= (bracketEnd + 0.50)
+    end
+  end
   local isOutleveled = (nextBridge ~= nil) and (
     (expectedNow ~= nil and effectiveAhead >= outleveledThreshold)
-    or (bracketEnd ~= nil and not limitedByPeer and currentLevelFrac >= (bracketEnd + 0.50))
-    or (bracketEnd ~= nil and limitedByPeer and effectiveAhead >= outleveledThreshold)
+    or levelPastBracket
   )
   local expressActive = isOutleveled and (db.expressMode == true)
 
@@ -1155,6 +1181,103 @@ function Analyzer.Analyze(peerCurve)
     end
   end
 
+  -- 6. Off-guide ready turn-in scan (completed quests in log with no upcoming unskipped .turnin step)
+  local upcomingTurninQids = {}
+  for idx = curStep, totalSteps do
+    local sm = stepMeta[idx]
+    if sm and type(sm.turninQids) == "table" then
+      for _, tQid in ipairs(sm.turninQids) do
+        if not charDB.skippedQuests[tQid] then
+          upcomingTurninQids[tQid] = true
+        end
+      end
+    end
+  end
+
+  local offGuideTurnins = {}
+  local nearbyTurnins = {}
+  if db.nearbyTurninAlerts ~= false and type(SS.GetCompletedLogQuests) == "function" then
+    local radius = tonumber(db.nearbyTurninRadius) or 350
+    local pos = SS.GetPlayerPosition and SS.GetPlayerPosition() or nil
+    local completedLog = SS.GetCompletedLogQuests()
+    for _, item in ipairs(completedLog) do
+      local qid = item.qid
+      if not upcomingTurninQids[qid] and not (charDB.dismissedTurnins and charDB.dismissedTurnins[qid]) then
+        local locs = SS.GetQuestTurninLocations and SS.GetQuestTurninLocations(qid) or nil
+        local bestLoc, bestDist, bestDir = nil, nil, nil
+        if locs then
+          for _, loc in ipairs(locs) do
+            local d, dir = nil, nil
+            if pos and pos.hbd and pos.wx and pos.wy and pos.inst and loc.uiMapId and loc.x and loc.y then
+              local tWX, tWY, tInst = pos.hbd:GetWorldCoordinatesFromZone(loc.x / 100, loc.y / 100, loc.uiMapId)
+              if tWX and tWY and tInst == pos.inst then
+                local dist, dx, dy = pos.hbd:GetWorldDistance(pos.inst, pos.wx, pos.wy, tWX, tWY)
+                if dist then
+                  d = dist
+                  dir = CompassDir(-dx, dy)
+                end
+              end
+            end
+            if not d and pos and pos.uiMapId and loc.uiMapId and pos.uiMapId == loc.uiMapId and pos.px and pos.py and loc.x and loc.y then
+              local east = (loc.x / 100) - pos.px
+              local south = (loc.y / 100) - pos.py
+              d = math.sqrt(east * east + south * south) * 3500
+              dir = CompassDir(east, -south)
+            end
+
+            if not bestLoc then
+              bestLoc, bestDist, bestDir = loc, d, dir
+            elseif d and (not bestDist or d < bestDist) then
+              bestLoc, bestDist, bestDir = loc, d, dir
+            elseif not bestDist and pos and pos.uiMapId and loc.uiMapId == pos.uiMapId and bestLoc.uiMapId ~= pos.uiMapId then
+              bestLoc, bestDist, bestDir = loc, d, dir
+            end
+          end
+        end
+
+        local qLevel = item.level or SS.GetQuestLevel(qid)
+        local isNearby = (bestDist ~= nil and bestDist <= radius)
+        local isSameZone = (bestLoc ~= nil and pos and pos.uiMapId ~= nil and bestLoc.uiMapId == pos.uiMapId)
+        local isGoingGrey = (qLevel ~= nil and qLevel > 0 and (level - qLevel) >= 5)
+        local entry = {
+          qid = qid,
+          name = SS.GetQuestTitle(qid, item.title),
+          questLevel = qLevel,
+          npcName = (bestLoc and bestLoc.name) or "Turn-in NPC",
+          isObject = bestLoc and bestLoc.isObject or false,
+          areaId = bestLoc and bestLoc.areaId or nil,
+          uiMapId = bestLoc and bestLoc.uiMapId or nil,
+          x = bestLoc and bestLoc.x or nil,
+          y = bestLoc and bestLoc.y or nil,
+          zoneName = bestLoc and bestLoc.zoneName or nil,
+          distYards = bestDist and math.floor(bestDist + 0.5) or nil,
+          dir = bestDir,
+          isNearby = isNearby,
+          isSameZone = isSameZone,
+          isGoingGrey = isGoingGrey,
+        }
+        table.insert(offGuideTurnins, entry)
+        if isNearby then
+          table.insert(nearbyTurnins, entry)
+        end
+      end
+    end
+
+    local function SortTurnins(a, b)
+      if a.isNearby ~= b.isNearby then return a.isNearby end
+      if a.isSameZone ~= b.isSameZone then return a.isSameZone end
+      if a.distYards and b.distYards and a.distYards ~= b.distYards then
+        return a.distYards < b.distYards
+      elseif (a.distYards ~= nil) ~= (b.distYards ~= nil) then
+        return a.distYards ~= nil
+      end
+      if a.isGoingGrey ~= b.isGoingGrey then return a.isGoingGrey end
+      return a.qid < b.qid
+    end
+    table.sort(offGuideTurnins, SortTurnins)
+    table.sort(nearbyTurnins, SortTurnins)
+  end
+
   return {
     guideName = guideName,
     guideGroup = guideGroup,
@@ -1191,5 +1314,7 @@ function Analyzer.Analyze(peerCurve)
     stepMeta = stepMeta,
     quests = quests,
     anchors = anchors,
+    offGuideTurnins = offGuideTurnins,
+    nearbyTurnins = nearbyTurnins,
   }
 end
