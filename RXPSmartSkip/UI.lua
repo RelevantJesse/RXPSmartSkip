@@ -90,29 +90,80 @@ local function ShouldShowCategoryStrip()
   return true
 end
 
+local function GetV2ActiveStepsFrame(rxp)
+  if not rxp or not rxp.v2 then return nil end
+  local pName = (rxp.player and rxp.player.name) or (type(UnitName) == "function" and UnitName("player"))
+  if not pName or pName == "" then return nil end
+  local pState = rxp.v2.state and rxp.v2.state.player and rxp.v2.state.player[pName]
+  local widget = (pState and pState.activeStepFrame) or _G["RXPActiveStepsFrame" .. pName]
+  if not widget then return nil end
+  if type(widget) == "table" and widget.frame then
+    return widget.frame
+  end
+  if type(widget.IsShown) == "function" then
+    return widget
+  end
+  return nil
+end
+
+local function IsFrameVisible(frame)
+  if not frame then return false end
+  if type(frame.IsVisible) == "function" then
+    return frame:IsVisible() and true or false
+  end
+  return type(frame.IsShown) == "function" and frame:IsShown() and true or false
+end
+
+local function IsV2ActiveStepsAnchoredBelow(rxp, stepFrame, guideFrame)
+  if not stepFrame then return false end
+  if type(stepFrame.GetNumPoints) == "function" and type(stepFrame.GetPoint) == "function" then
+    local numPoints = stepFrame:GetNumPoints() or 0
+    if numPoints > 0 then
+      for i = 1, numPoints do
+        local pt, relTo, relPt = stepFrame:GetPoint(i)
+        if type(pt) == "string" and type(relPt) == "string"
+          and pt:sub(1, 3) == "TOP" and relPt:sub(1, 6) == "BOTTOM"
+          and (not guideFrame or relTo == guideFrame or relTo == _G.RXPFrame) then
+          return true
+        end
+      end
+      return false
+    end
+  end
+  local profile = rxp and rxp.settings and rxp.settings.profile
+  return (profile and profile.anchorOrientation == "bottom") or false
+end
+
 local function GetRXPAnchorFrame()
   local rxp = SS.GetRXPAddon()
   if rxp and rxp.v2 and type(rxp.v2.IsEnabled) == "function" and rxp.v2:IsEnabled() then
+    local v2Guide = nil
     if type(rxp.v2.GetGuideWindowAnchorFrame) == "function" then
-      local v2f = rxp.v2:GetGuideWindowAnchorFrame()
-      if v2f then return v2f, true, 0 end
+      v2Guide = rxp.v2:GetGuideWindowAnchorFrame()
     end
-    if _G.RXPV2GuideWindow and _G.RXPV2GuideWindow.frame then
-      return _G.RXPV2GuideWindow.frame, true, 0
+    if not v2Guide and _G.RXPV2GuideWindow and _G.RXPV2GuideWindow.frame then
+      v2Guide = _G.RXPV2GuideWindow.frame
+    end
+    if v2Guide then
+      local stepFrame = GetV2ActiveStepsFrame(rxp)
+      if stepFrame and IsFrameVisible(stepFrame) and (stepFrame:GetHeight() or 0) > 12 and IsV2ActiveStepsAnchoredBelow(rxp, stepFrame, v2Guide) then
+        return stepFrame, v2Guide, 0, 0
+      end
+      return v2Guide, v2Guide, 0, -3
     end
   end
   local legacy = _G.RXPFrame
-  if not legacy then return nil, false, 0 end
+  if not legacy then return nil, nil, 0, -3 end
   -- In RXP V1, if active steps are anchored BELOW RXPFrame, dock below CurrentStepFrame so we don't overlap them!
   local csf = legacy.CurrentStepFrame
-  if csf and csf.anchor == "BOTTOM" and csf:IsShown() and (csf:GetHeight() or 0) > 4 then
-    return csf, false, 0
+  if csf and csf.anchor == "BOTTOM" and IsFrameVisible(csf) and (csf:GetHeight() or 0) > 4 then
+    return csf, legacy, 0, -3
   end
   -- Otherwise dock flush with V1's Footer/BottomFrame (which have 3px horizontal inset inside RXPFrame)
   if legacy.Footer and legacy.Footer:IsShown() then
-    return legacy.Footer, false, 0
+    return legacy.Footer, legacy, 0, -3
   end
-  return legacy, false, 3
+  return legacy, legacy, 3, -3
 end
 
 local ApplyPosition
@@ -134,6 +185,72 @@ local function EnsureAnchorHooked(anchor)
   end)
 end
 
+local function EnsureSubAnchorHooked(subAnchor, minHeight)
+  if not subAnchor or subAnchor._rxpSsSubDockHooked or type(subAnchor.HookScript) ~= "function" then return end
+  subAnchor._rxpSsSubDockHooked = true
+  local threshold = minHeight or 4
+  subAnchor._ssWasTall = (subAnchor.GetHeight and (subAnchor:GetHeight() or 0) > threshold) or false
+  subAnchor:HookScript("OnShow", function()
+    if SS.db and SS.db.enabled and SS.db.docked and barFrame then
+      ApplyPosition()
+    end
+  end)
+  subAnchor:HookScript("OnHide", function()
+    if SS.db and SS.db.enabled and SS.db.docked and barFrame then
+      ApplyPosition()
+    end
+  end)
+  subAnchor:HookScript("OnSizeChanged", function(self, _, height)
+    local isTall = (height or 0) > threshold
+    local wasTall = self._ssWasTall
+    self._ssWasTall = isTall
+    if SS.db and SS.db.enabled and SS.db.docked and barFrame then
+      if isTall ~= wasTall or (barFrame._ssDockAnchor == self and drawerFrame and drawerFrame:IsShown()) then
+        ApplyPosition()
+      end
+    end
+  end)
+end
+
+local function HookDockAnchors(rxpAnchor, rootRXP)
+  EnsureAnchorHooked(rootRXP)
+  local rxp = SS.GetRXPAddon()
+  if rxp and rxp.v2 and type(rxp.v2.IsEnabled) == "function" and rxp.v2:IsEnabled() then
+    EnsureSubAnchorHooked(GetV2ActiveStepsFrame(rxp), 12)
+  elseif _G.RXPFrame and _G.RXPFrame.CurrentStepFrame then
+    EnsureSubAnchorHooked(_G.RXPFrame.CurrentStepFrame, 4)
+  end
+  if rxpAnchor and rxpAnchor ~= rootRXP then
+    EnsureSubAnchorHooked(rxpAnchor, 4)
+  end
+end
+
+local function IsDualBoxBarStackedHere(dualBar, rxpAnchor, rootRXP)
+  if not dualBar then return false end
+  if type(dualBar.GetNumPoints) == "function" and type(dualBar.GetPoint) == "function" then
+    local n = dualBar:GetNumPoints() or 0
+    if n > 0 then
+      local attachedToUIParent = false
+      for i = 1, n do
+        local _, relTo = dualBar:GetPoint(i)
+        if relTo == rxpAnchor then
+          return true
+        end
+        if relTo == UIParent then
+          attachedToUIParent = true
+        end
+      end
+      if rxpAnchor and rootRXP and rxpAnchor ~= rootRXP then
+        return false
+      end
+      if attachedToUIParent then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 ApplyPosition = function()
   if not barFrame then return end
   local db = SS.EnsureDB()
@@ -143,28 +260,31 @@ ApplyPosition = function()
   if catDivider then catDivider:SetShown(showCat) end
 
   barFrame:ClearAllPoints()
-  local rxpAnchor, isV2, hInset = GetRXPAnchorFrame()
-  local rootRXP = isV2 and rxpAnchor or _G.RXPFrame
-  EnsureAnchorHooked(rootRXP)
-  EnsureAnchorHooked(rxpAnchor)
+  local rxpAnchor, rootRXP, hInset, yOff = GetRXPAnchorFrame()
+  HookDockAnchors(rxpAnchor, rootRXP)
 
   if db.docked then
     if rxpAnchor and rxpAnchor:IsShown() and (not rootRXP or rootRXP:IsShown()) then
-      local dualBar = IsDualBoxBarVisible() and _G.RXPDualBoxSyncBar or nil
+      local rawDualBar = IsDualBoxBarVisible() and _G.RXPDualBoxSyncBar or nil
+      local dualBar = IsDualBoxBarStackedHere(rawDualBar, rxpAnchor, rootRXP) and rawDualBar or nil
       local anchor = dualBar or rxpAnchor
       local inset = dualBar and 0 or (hInset or 0)
+      local yOffset = dualBar and -3 or (yOff or -3)
+      barFrame._ssDockAnchor = anchor
       local targetScale = (rootRXP and rootRXP.GetScale and rootRXP:GetScale()) or 1
       if barFrame:GetScale() ~= targetScale then
         barFrame:SetScale(targetScale)
       end
-      barFrame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", inset, -3)
-      barFrame:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", -inset, -3)
+      barFrame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", inset, yOffset)
+      barFrame:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", -inset, yOffset)
     else
+      barFrame._ssDockAnchor = nil
       barFrame:Hide()
       if drawerFrame then drawerFrame:Hide() end
       return
     end
   else
+    barFrame._ssDockAnchor = nil
     if barFrame:GetScale() ~= 1 then barFrame:SetScale(1) end
     barFrame:SetWidth(295)
     local p = db.pos or { point = "TOP", relativePoint = "TOP", x = 0, y = -160 }
@@ -956,7 +1076,8 @@ function UI.Create()
     SS.Engine.ResetCharacterSkips()
   end)
 
-  EnsureAnchorHooked(GetRXPAnchorFrame())
+  local rxpAnchor, rootRXP = GetRXPAnchorFrame()
+  HookDockAnchors(rxpAnchor, rootRXP)
 
   if not db.enabled then barFrame:Hide() end
 end
@@ -1365,8 +1486,9 @@ function UI.Update(snap)
   end
 
   ApplyPosition()
-  local rxpAnchor = GetRXPAnchorFrame()
-  if not db.docked or (rxpAnchor and rxpAnchor:IsShown()) then
+  local rxpAnchor, rootRXP = GetRXPAnchorFrame()
+  local anchorShown = rxpAnchor and rxpAnchor:IsShown() and (not rootRXP or rootRXP:IsShown())
+  if not db.docked or anchorShown then
     barFrame:Show()
   else
     barFrame:Hide()

@@ -5,7 +5,7 @@ NS.SS = SS
 _G.RXPSmartSkip = SS
 
 SS.ADDON_NAME = ADDON_NAME
-SS.VERSION = "1.0.8"
+SS.VERSION = "1.0.9"
 SS.PREFIX = "RXPSS1"
 
 -- Whether to keep quests that lead to a dungeon quest.

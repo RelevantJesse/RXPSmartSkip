@@ -533,14 +533,17 @@ local function HookRXP()
       end)
     end
     if rxp.RXPFrame.CurrentStepFrame and type(rxp.RXPFrame.CurrentStepFrame.UpdateText) == "function" then
-      hooksecurefunc(rxp.RXPFrame.CurrentStepFrame, "UpdateText", function() ScheduleCardTint(false) end)
+      hooksecurefunc(rxp.RXPFrame.CurrentStepFrame, "UpdateText", function() ScheduleCardTint(true) end)
     end
   end
 
   if rxp.v2 and not hookedV2Active then
     hookedV2Active = true
     if type(rxp.v2.UpdateActiveStepsFrame) == "function" then
-      hooksecurefunc(rxp.v2, "UpdateActiveStepsFrame", function() ScheduleCardTint(false) end)
+      hooksecurefunc(rxp.v2, "UpdateActiveStepsFrame", function() ScheduleCardTint(true) end)
+    end
+    if type(rxp.v2.SetActiveStepsFrameAnchor) == "function" then
+      hooksecurefunc(rxp.v2, "SetActiveStepsFrameAnchor", function() ScheduleCardTint(true) end)
     end
     if type(rxp.v2.UpdateActiveStepTheme) == "function" then
       hooksecurefunc(rxp.v2, "UpdateActiveStepTheme", function() ScheduleCardTint(false) end)
